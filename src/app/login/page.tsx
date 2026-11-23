@@ -1,73 +1,70 @@
 import Image from 'next/image'
 import Link from 'next/link'
-import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { query } from '../lib/db'
+import { setSessionCookie } from '../lib/auth'
+import { getClientIp, isRateLimited, registerAttempt } from '../lib/rate-limit'
+import { normalizeEmail } from '../lib/security'
 import bcrypt from 'bcryptjs'
+
+// Služi da bcrypt.compare traje isto i kad nalog ne postoji (otežava otkrivanje postojećih emailova)
+const DUMMY_HASH = bcrypt.hashSync('dummy-password-for-timing', 10)
+
+const WINDOW_SECONDS = 15 * 60
+const MAX_ATTEMPTS_PER_IP = 30
+const MAX_ATTEMPTS_PER_ACCOUNT = 8
 
 async function handleLogin(formData: FormData) {
   'use server'
-  const identifier = (formData.get('identifier') as string)?.trim()
-  const passwordInput = (formData.get('password') as string)?.trim()
+  const identifier = normalizeEmail(formData.get('identifier'))
+  const passwordInput = (formData.get('password') as string) ?? ''
   const rememberMe = formData.get('remember_me') === 'on'
 
-  if (!identifier) return
-
-  // Definisanje trajanja kolačića: 30 dana ako je štiklirano, inače 7 dana
-  const maxAge = rememberMe ? 60 * 60 * 24 * 30 : 60 * 60 * 24 * 7
-
-  // 1. PROVJERA ZA ADMINA DIREKTNO SA KORISNIČKOG LOGINA
-  if (identifier === 'admin' && passwordInput === 'elitebounceadmin') {
-    const cookieStore = await cookies()
-    cookieStore.set('admin_auth', 'true', {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 60 * 60 * 24 * 7 // 7 dana
-    })
-    redirect('/admin')
+  if (!identifier || !passwordInput) {
+    redirect('/login?error=true')
   }
 
-  // 2. PROVJERA ZA SPORTISTU POMOĆU BCRYPT-A
-  // Dohvatamo korisnika na osnovu email-a ili imena
+  const ip = await getClientIp()
+  const ipKey = `login:ip:${ip}`
+  const accountKey = `login:acc:${identifier}`
+
+  if (
+    (await isRateLimited(ipKey, MAX_ATTEMPTS_PER_IP, WINDOW_SECONDS)) ||
+    (await isRateLimited(accountKey, MAX_ATTEMPTS_PER_ACCOUNT, WINDOW_SECONDS))
+  ) {
+    redirect('/login?error=limit')
+  }
+
+  // Prijava je ISKLJUČIVO preko emaila (nema više pretrage po imenu / ILIKE wildcarda)
   const result = await query<{ id: string; password: string | null }>(
-    'SELECT id, password FROM athletes WHERE email = $1 OR full_name ILIKE $1',
-    [identifier.toLowerCase()]
+    'SELECT id, password FROM athletes WHERE LOWER(email) = $1 LIMIT 1',
+    [identifier]
   )
+  const athlete = result.rows[0]
 
-  if (result.rows.length > 0) {
-    const athlete = result.rows[0]
-    let isValidPassword = false
-
-    if (passwordInput && athlete.password) {
-      // 2a. Usporedba heširane lozinke sa bcrypt-om
-      isValidPassword = await bcrypt.compare(passwordInput, athlete.password)
-
-      // 2b. Fallback provjera u slučaju da u bazi još ima starih neheširanih lozinki
-      if (!isValidPassword && passwordInput === athlete.password) {
-        isValidPassword = true
-      }
-    } else if (!passwordInput && !athlete.password) {
-      // Ako korisnik uopće nema postavljenu lozinku
-      isValidPassword = true
+  let isValidPassword = false
+  if (athlete?.password) {
+    isValidPassword = await bcrypt.compare(passwordInput, athlete.password)
+    // Kompatibilnost: ranije se lozinka trimala prije heširanja
+    if (!isValidPassword && passwordInput !== passwordInput.trim()) {
+      isValidPassword = await bcrypt.compare(passwordInput.trim(), athlete.password)
     }
-
-    if (isValidPassword) {
-      const cookieStore = await cookies()
-      cookieStore.set('athlete_session', athlete.id, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        maxAge,
-        path: '/',
-      })
-
-      redirect(`/portal/${athlete.id}`)
-    }
+  } else {
+    // Nalog ne postoji ili nema lozinku -> nikad se ne prijavljuje, ali trošimo isto vrijeme
+    await bcrypt.compare(passwordInput, DUMMY_HASH)
   }
 
-  // Ako podaci nisu ispravni
-  redirect('/login?error=true')
+  if (!athlete || !isValidPassword) {
+    await registerAttempt(ipKey)
+    await registerAttempt(accountKey)
+    redirect('/login?error=true')
+  }
+
+  // 30 dana ako je štiklirano, inače 7 dana
+  const maxAge = rememberMe ? 60 * 60 * 24 * 30 : 60 * 60 * 24 * 7
+  await setSessionCookie('athlete', athlete.id, maxAge)
+
+  redirect(`/portal/${athlete.id}`)
 }
 
 interface PageProps {
@@ -77,6 +74,7 @@ interface PageProps {
 export default async function LoginPage({ searchParams }: PageProps) {
   const params = await searchParams
   const hasError = params.error === 'true'
+  const isLimited = params.error === 'limit'
 
   return (
     <div className="min-h-screen bg-[#0a0a0a] text-[#f5f5f5] flex flex-col justify-between selection:bg-[#d4af37] selection:text-black">
@@ -122,15 +120,22 @@ export default async function LoginPage({ searchParams }: PageProps) {
             </div>
           )}
 
+          {isLimited && (
+            <div className="mb-6 bg-red-950/40 border border-red-900/50 p-3 rounded-lg text-red-400 text-xs font-mono text-center">
+              Previše neuspjelih pokušaja. Pokušaj ponovo za 15 minuta.
+            </div>
+          )}
+
           <form action={handleLogin} className="space-y-5">
             <div>
               <label className="block text-xs font-mono uppercase tracking-wider text-gray-300 mb-2">
                 Email
               </label>
               <input 
-                type="text" 
+                type="email" 
                 name="identifier"
                 required
+                autoComplete="email"
                 placeholder="Unesi svoj email..."
                 className="w-full bg-[#0a0a0a] border border-[#1f1f1f] rounded-lg px-4 py-3 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-[#d4af37] transition-colors"
               />
@@ -145,6 +150,8 @@ export default async function LoginPage({ searchParams }: PageProps) {
               <input 
                 type="password" 
                 name="password"
+                required
+                autoComplete="current-password"
                 placeholder="Unesi svoju lozinku..."
                 className="w-full bg-[#0a0a0a] border border-[#1f1f1f] rounded-lg px-4 py-3 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-[#d4af37] transition-colors"
               />

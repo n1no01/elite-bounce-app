@@ -17,11 +17,8 @@ const nextConfig: NextConfig = {
     ],
   },
 
-  experimental: {
-    serverActions: {
-      bodySizeLimit: "100mb", // Povećaj limit sa podrazumijevanog 1MB na 100MB
-    },
-  },
+  // bodySizeLimit je vraćen na podrazumijevanu vrijednost (1MB): forme šalju samo tekst/YouTube URL,
+  // a veliki limit olakšava DoS napade.
 };
 
 export default nextConfig;

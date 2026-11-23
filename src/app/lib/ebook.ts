@@ -1,18 +1,29 @@
 'use server'
 
-import { Resend } from 'resend'
 import { Pool } from '@neondatabase/serverless'
+import { getResend } from './mail'
+import { getClientIp, isRateLimited, registerAttempt } from './rate-limit'
+import { escapeHtml, isValidEmail, normalizeEmail } from './security'
 
-const resend = new Resend(process.env.RESEND_API_KEY)
 const pool = new Pool({ connectionString: process.env.DATABASE_URL })
 
 export async function downloadEbookAction(formData: FormData) {
-  const name = formData.get('name') as string
-  const email = formData.get('email') as string
+  const name = ((formData.get('name') as string) || '').trim()
+  const email = normalizeEmail(formData.get('email'))
 
-  if (!email || !name) {
+  if (!email || !name || !isValidEmail(email) || name.length > 120) {
     return { success: false, error: 'Molimo unesite ime i validnu email adresu.' }
   }
+
+  // Zaštita od spama (da se naš domen ne koristi za slanje mailova trećim osobama)
+  const ip = await getClientIp()
+  const ipKey = `ebook:ip:${ip}`
+  const emailKey = `ebook:email:${email}`
+  if ((await isRateLimited(ipKey, 5, 3600)) || (await isRateLimited(emailKey, 2, 3600))) {
+    return { success: false, error: 'Previše zahtjeva. Pokušajte ponovo kasnije.' }
+  }
+  await registerAttempt(ipKey)
+  await registerAttempt(emailKey)
 
   try {
     // 1. Upis u Neon bazu
@@ -27,13 +38,13 @@ export async function downloadEbookAction(formData: FormData) {
     }
 
     // 2. Slanje emaila sa Resend-om
-    await resend.emails.send({
+    await getResend().emails.send({
       from: 'Nino Herenda <info@elitebounce.fit>',
       to: [email],
       subject: 'Tvoj besplatni vodič: Elite Bounce Metodologija',
       html: `
         <div style="font-family: Arial, sans-serif; background-color: #0a0a0a; color: #f5f5f5; padding: 40px; border-radius: 8px;">
-          <h2 style="color: #d4af37; text-transform: uppercase;">Pozdrav ${name},</h2>
+          <h2 style="color: #d4af37; text-transform: uppercase;">Pozdrav ${escapeHtml(name)},</h2>
           <p>Hvala ti što si preuzeo <strong>Elite Bounce Metodologiju</strong> — opći vodič za razumijevanje i razvoj vertikalnog skoka.</p>
           <p>Svoj besplatni PDF vodič možeš preuzeti direktno putem linka ispod:</p>
           <p style="margin: 30px 0;">

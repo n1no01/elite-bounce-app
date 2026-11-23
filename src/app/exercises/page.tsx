@@ -1,6 +1,6 @@
-import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
-import { query } from '../lib/db' // Prilagodi import baze
+import { query } from '../lib/db'
+import { getAdminSession, getAthleteSession } from '../lib/auth'
 import { deleteExercise } from '../admin/actions' // Prilagodi import akcije
 import { ExercisesClient } from '../components/ExercisesClient' // Import nove klijentske komponente
 
@@ -13,10 +13,8 @@ interface Exercise {
 }
 
 export default async function ExercisesPage() {
-  const cookieStore = await cookies()
-  const authCookie = cookieStore.get('admin_auth')
-  const isAdmin = authCookie?.value === 'true'
-  const isAthlete = cookieStore.has('athlete_session')
+  const isAdmin = !!(await getAdminSession())
+  const isAthlete = !!(await getAthleteSession())
 
   if (!isAdmin && !isAthlete) {
     redirect('/login')
@@ -27,6 +25,7 @@ export default async function ExercisesPage() {
     const exercisesResult = await query<Exercise>('SELECT * FROM exercises ORDER BY created_at DESC')
     exercises = exercisesResult.rows
   } catch (e) {
+    console.error('Greška pri učitavanju vježbi:', e)
     exercises = []
   }
 

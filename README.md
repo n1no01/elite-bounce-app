@@ -1,36 +1,31 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Elite Bounce App
 
-## Getting Started
+Next.js 16 + PostgreSQL (Neon) aplikacija za trenera i sportiste (portal, treninzi, testovi skoka, chat). Android aplikacija je Capacitor wrapper (`android/`).
 
-First, run the development server:
+## Pokretanje
 
 ```bash
+npm ci
+cp .env.example .env.local   # popuni vrijednosti
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Obavezne env varijable
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Vidi `.env.example`. Najvažnije: `DATABASE_URL`, `SESSION_SECRET` (min. 32 znaka), `ADMIN_PASSWORD`, `RESEND_API_KEY`, `INQUIRY_NOTIFY_EMAIL`, `NEXT_PUBLIC_APP_URL`.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Sigurnost (kratko)
 
-## Learn More
+- Sesije su potpisani (HMAC-SHA256) httpOnly kolačići (`src/app/lib/session.ts`, `auth.ts`); `src/proxy.ts` provjerava potpis za zaštićene rute.
+- Svaka admin server akcija počinje s `await requireAdmin()`. Novu admin akciju uvijek zaštiti isto.
+- Chat API određuje pošiljaoca iz sesije, nikad iz zahtjeva.
+- Login, admin login, reset lozinke, kontakt i e-book forme imaju rate limit (tabela `rate_limits`).
+- Lozinke: bcrypt, 8–72 znaka. Reset tokeni se čuvaju kao SHA-256 hash.
 
-To learn more about Next.js, take a look at the following resources:
+## Prelazak sa starije verzije
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+1. Napravi backup baze.
+2. Postavi `SESSION_SECRET`, novi `ADMIN_PASSWORD`, `INQUIRY_NOTIFY_EMAIL`.
+3. `DATABASE_URL=... node scripts/migrate-plaintext-passwords.mjs` pa isto s `--apply`.
+4. (Opcionalno) pokreni `db/security.sql`.
+5. Svi korisnici će se morati ponovo prijaviti (stari kolačići više ne važe).

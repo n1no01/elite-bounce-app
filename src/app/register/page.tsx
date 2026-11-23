@@ -1,8 +1,9 @@
 import Image from 'next/image'
 import Link from 'next/link'
-import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { query } from '../lib/db'
+import { setSessionCookie } from '../lib/auth'
+import { isValidEmail, normalizeEmail, validatePassword } from '../lib/security'
 import dns from 'dns/promises'
 import bcrypt from 'bcryptjs'
 
@@ -24,13 +25,29 @@ async function isValidEmailDomain(email: string): Promise<boolean> {
 async function handleRegister(formData: FormData) {
   'use server'
   const fullName = (formData.get('full_name') as string)?.trim()
-  const email = (formData.get('email') as string)?.trim().toLowerCase()
-  const passwordInput = (formData.get('password') as string)?.trim()
-  const gender = (formData.get('gender') as string)?.trim() || 'm'
+  const email = normalizeEmail(formData.get('email'))
+  const passwordInput = (formData.get('password') as string) ?? '' // lozinku ne trimamo
+  const genderRaw = (formData.get('gender') as string)?.trim()
+  const gender = genderRaw === 'f' ? 'f' : 'm'
   const birthDateStr = (formData.get('birth_date') as string)?.trim()
 
   if (!fullName || !email || !passwordInput || !birthDateStr) {
     redirect('/register?error=missing')
+  }
+
+  if (fullName.length > 120 || !isValidEmail(email)) {
+    redirect('/register?error=invalid')
+  }
+
+  if (validatePassword(passwordInput)) {
+    redirect('/register?error=weak_password')
+  }
+
+  // Datum rođenja mora biti validan i u prošlosti
+  const birthDate = new Date(birthDateStr)
+  const today = new Date()
+  if (Number.isNaN(birthDate.getTime()) || birthDate > today || birthDate.getFullYear() < 1900) {
+    redirect('/register?error=invalid')
   }
 
   // 1. Validacija: Provjeri da li mail ima stvarnu domenu koja prima poštu
@@ -39,61 +56,39 @@ async function handleRegister(formData: FormData) {
     redirect('/register?error=invalid_domain')
   }
 
-  // Izračunaj godine
-  const birthDate = new Date(birthDateStr)
-  const today = new Date()
-  let age = today.getFullYear() - birthDate.getFullYear()
-  const m = today.getMonth() - birthDate.getMonth()
-  if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
-    age--
-  }
-
-  let athleteId: string
+  let athleteId: string | null = null
+  let alreadyExists = false
 
   try {
     // 2. Provjeri da li sportista već postoji sa tim emailom
     const existing = await query<{ id: string }>(
-      'SELECT id FROM athletes WHERE email = $1',
+      'SELECT id FROM athletes WHERE LOWER(email) = $1',
       [email]
     )
 
     if (existing.rows.length > 0) {
-      redirect('/register?error=exists')
+      alreadyExists = true
+    } else {
+      // 3. Heširanje lozinke prije upisa u bazu
+      const hashedPassword = await bcrypt.hash(passwordInput, 10)
+
+      // 4. Ubaci novog korisnika u bazu sa heširanom lozinkom
+      const result = await query<{ id: string }>(
+        'INSERT INTO athletes (full_name, email, password, gender, birth_date) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+        [fullName, email, hashedPassword, gender, birthDateStr]
+      )
+      athleteId = result.rows[0].id
     }
-
-    // 3. Heširanje lozinke prije upisa u bazu
-    const hashedPassword = await bcrypt.hash(passwordInput, 10)
-
-    // 4. Ubaci novog korisnika u bazu sa heširanom lozinkom
-    const result = await query<{ id: string }>(
-      'INSERT INTO athletes (full_name, email, password, gender, age) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-      [fullName, email, hashedPassword, gender, age]
-    )
-
-    athleteId = result.rows[0].id
-
-    // 5. Postavi kolačić
-    const cookieStore = await cookies()
-    cookieStore.set('athlete_session', athleteId, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      maxAge: 60 * 60 * 24 * 7,
-      path: '/',
-    })
   } catch (err: unknown) {
-    if (
-      typeof err === 'object' && 
-      err !== null && 
-      'digest' in err && 
-      typeof (err as { digest: unknown }).digest === 'string' && 
-      (err as { digest: string }).digest.includes('NEXT_REDIRECT')
-    ) {
-      throw err
-    }
-    
-    console.error("Greška pri registraciji u bazi:", err)
+    console.error('Greška pri registraciji u bazi:', err)
     redirect('/register?error=server')
   }
+
+  if (alreadyExists) redirect('/register?error=exists')
+  if (!athleteId) redirect('/register?error=server')
+
+  // 5. Postavi potpisani kolačić sesije
+  await setSessionCookie('athlete', athleteId, 60 * 60 * 24 * 7)
 
   redirect(`/portal/${athleteId}`)
 }
@@ -149,6 +144,8 @@ export default async function RegisterPage({ searchParams }: PageProps) {
               {errorType === 'exists' && 'Korisnik s ovim emailom već postoji.'}
               {errorType === 'missing' && 'Molimo popunite sva obavezna polja.'}
               {errorType === 'invalid_domain' && 'Uneseni email koristi nevažeću ili nepostojeću domenu.'}
+              {errorType === 'invalid' && 'Uneseni podaci nisu ispravni. Provjerite ime, email i datum rođenja.'}
+              {errorType === 'weak_password' && 'Lozinka mora imati najmanje 8 znakova (najviše 72).'}
               {errorType === 'server' && 'Došlo je do greške. Pokušajte ponovo.'}
             </div>
           )}
@@ -188,7 +185,10 @@ export default async function RegisterPage({ searchParams }: PageProps) {
                 type="password" 
                 name="password"
                 required
-                placeholder="Kreiraj svoju lozinku..."
+                minLength={8}
+                maxLength={72}
+                autoComplete="new-password"
+                placeholder="Najmanje 8 znakova..."
                 className="w-full bg-[#0a0a0a] border border-[#1f1f1f] rounded-lg px-4 py-3 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-[#d4af37] transition-colors"
               />
             </div>

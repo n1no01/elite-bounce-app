@@ -1,6 +1,6 @@
-import { cookies } from 'next/headers'
-import { redirect } from 'next/navigation'
 import { query } from '../lib/db'
+import { requireAdmin } from '../lib/auth'
+import { omitSecrets } from '../lib/security'
 import Link from 'next/link'
 import { ExerciseUploadForm } from './ExerciseUploadForm'
 import { 
@@ -71,15 +71,11 @@ interface Group {
 }
 
 export default async function AdminPage() {
-  const cookieStore = await cookies()
-  const authCookie = cookieStore.get('admin_auth')
+  await requireAdmin()
 
-  if (!authCookie || authCookie.value !== 'true') {
-    redirect('/admin/login')
-  }
-
+  // Hash lozinke i reset tokeni se uklanjaju prije nego što podaci idu u stranicu
   const athletesResult = await query<Athlete>('SELECT * FROM athletes ORDER BY created_at DESC')
-  const athletes: Athlete[] = athletesResult.rows
+  const athletes: Athlete[] = athletesResult.rows.map(omitSecrets) as Athlete[]
 
   const workoutsResult = await query<Workout>('SELECT * FROM workouts ORDER BY created_at DESC')
   const workouts: Workout[] = workoutsResult.rows
@@ -89,6 +85,7 @@ export default async function AdminPage() {
     const notifResult = await query<Notification>('SELECT * FROM notifications ORDER BY created_at DESC')
     notifications = notifResult.rows
   } catch (e) {
+    console.error('Greška pri učitavanju obavijesti:', e)
     notifications = []
   }
 
@@ -97,6 +94,7 @@ export default async function AdminPage() {
     const exercisesResult = await query<Exercise>('SELECT * FROM exercises ORDER BY created_at DESC')
     exercises = exercisesResult.rows
   } catch (e) {
+    console.error('Greška pri učitavanju vježbi:', e)
     exercises = []
   }
 
@@ -105,6 +103,7 @@ export default async function AdminPage() {
     const msgRes = await query<Message>("SELECT * FROM messages ORDER BY created_at DESC")
     messages = msgRes.rows
   } catch (e) {
+    console.error('Greška pri učitavanju poruka:', e)
     messages = []
   }
 

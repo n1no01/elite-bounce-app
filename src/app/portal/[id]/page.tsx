@@ -1,6 +1,9 @@
 import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { query } from '../../lib/db'
+import { getAdminSession, getAthleteSession } from '../../lib/auth'
+import { ATHLETE_COOKIE } from '../../lib/session'
+import { isValidEmail, normalizeEmail, omitSecrets, validatePassword } from '../../lib/security'
 import { revalidatePath } from 'next/cache'
 import JumpProgressModal from '../../components/JumpProgressModal'
 import ChatBox from '../../components/ChatBox'
@@ -17,10 +20,8 @@ interface Athlete {
   id: string
   full_name: string
   email: string | null
-  password: string | null
   gender: string
   sport: string | null
-  age: number
   birth_date: string | Date | null
   notes: string | null
 }
@@ -57,14 +58,14 @@ interface Notification {
 
 interface PageProps {
   params: Promise<{ id: string }>
-  searchParams: Promise<{ sedmica?: string }>
+  searchParams: Promise<{ sedmica?: string; cred?: string }>
 }
 
 async function handleLogout() {
   'use server'
   const cookieStore = await cookies()
-  cookieStore.delete('athlete_session')
-  cookieStore.set('athlete_session', '', {
+  cookieStore.delete(ATHLETE_COOKIE)
+  cookieStore.set(ATHLETE_COOKIE, '', {
     expires: new Date(0),
     path: '/',
   })
@@ -73,13 +74,31 @@ async function handleLogout() {
 
 async function updateCredentials(formData: FormData) {
   'use server'
-  const athleteId = formData.get('athleteId') as string
-  const email = (formData.get('email') as string) || null
+  // ID sportiste dolazi ISKLJUČIVO iz potpisane sesije, ne iz forme (sprječava IDOR)
+  const session = await getAthleteSession()
+  if (!session) redirect('/login')
+  const athleteId = session.sub
+
+  const email = normalizeEmail(formData.get('email'))
   const newPassword = (formData.get('password') as string) || null
 
-  if (!athleteId) return
+  if (!email || !isValidEmail(email)) {
+    redirect(`/portal/${athleteId}?cred=invalid_email`)
+  }
 
-  if (newPassword && newPassword.trim() !== '') {
+  // Email mora biti jedinstven (case-insensitive)
+  const taken = await query(
+    'SELECT 1 FROM athletes WHERE LOWER(email) = $1 AND id <> $2 LIMIT 1',
+    [email, athleteId]
+  )
+  if (taken.rows.length > 0) {
+    redirect(`/portal/${athleteId}?cred=email_taken`)
+  }
+
+  if (newPassword) {
+    if (validatePassword(newPassword)) {
+      redirect(`/portal/${athleteId}?cred=weak_password`)
+    }
     const hashedPassword = await bcrypt.hash(newPassword, 10)
     await query('UPDATE athletes SET email = $1, password = $2 WHERE id = $3', [email, hashedPassword, athleteId])
   } else {
@@ -87,20 +106,19 @@ async function updateCredentials(formData: FormData) {
   }
 
   revalidatePath(`/portal/${athleteId}`)
+  redirect(`/portal/${athleteId}?cred=ok`)
 }
 
 export default async function AthletePortalPage({ params, searchParams }: PageProps) {
   const { id } = await params
   const resolvedSearchParams = await searchParams
 
-  const cookieStore = await cookies()
-  const athleteCookie = cookieStore.get('athlete_session')
-
-  if (!athleteCookie || athleteCookie.value !== id) {
+  // Potpisana sesija: sportista smije samo svoj portal; admin smije pregledati bilo koji
+  const athleteSession = await getAthleteSession()
+  const isOwner = athleteSession?.sub === id
+  if (!isOwner && !(await getAdminSession())) {
     redirect('/login')
   }
-
-  query('DELETE FROM workouts WHERE athlete_id = $1 AND created_at < NOW() - INTERVAL \'30 days\'', [id]).catch(console.error)
 
   const [athleteRes, workoutsRes, testsRes, notifRes] = await Promise.all([
     query<Athlete>('SELECT * FROM athletes WHERE id = $1', [id]),
@@ -113,7 +131,7 @@ export default async function AthletePortalPage({ params, searchParams }: PagePr
     redirect('/login')
   }
 
-  const athlete = athleteRes.rows[0]
+  const athlete = omitSecrets(athleteRes.rows[0]) as Athlete
   const allWorkouts = workoutsRes.rows
   const jumpTests = testsRes.rows
   const notifications = notifRes.rows
@@ -176,7 +194,7 @@ export default async function AthletePortalPage({ params, searchParams }: PagePr
       <main className="flex-grow max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 space-y-8">
         
         {/* Rođendanska čestitka */}
-        <BirthdayBanner athlete={athlete} />
+        <BirthdayBanner athlete={{ full_name: athlete.full_name, birth_date: athlete.birth_date }} />
 
         {/* 2. Baner za obavještenja */}
         <NotificationsBanner notifications={notifications} />
@@ -228,9 +246,10 @@ export default async function AthletePortalPage({ params, searchParams }: PagePr
 
         {/* 4. Forma za promjenu pristupnih podataka */}
         <CredentialsForm 
-          athleteId={athlete.id}
           currentEmail={athlete.email}
           updateCredentials={updateCredentials}
+          status={resolvedSearchParams.cred}
+          readOnly={!isOwner}
         />
       
         {/* Chat prozor */}

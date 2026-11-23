@@ -1,6 +1,7 @@
-import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { query } from '@/app/lib/db'
+import { requireAdmin } from '@/app/lib/auth'
+import { isUuid, omitSecrets } from '@/app/lib/security'
 import Link from 'next/link'
 import { revalidatePath } from 'next/cache'
 import ChatBox from '@/app/components/ChatBox'
@@ -14,7 +15,6 @@ interface Athlete {
   email: string | null
   gender: string
   sport: string | null
-  age: number
   notes: string | null
   is_paid: boolean
   squat_1rm: number | null
@@ -48,6 +48,7 @@ interface Workout {
 // Server akcije
 async function deleteJumpTest(formData: FormData) {
   'use server'
+  await requireAdmin()
   const testId = formData.get('testId') as string
   const athleteId = formData.get('athleteId') as string
   if (!testId) return
@@ -58,6 +59,7 @@ async function deleteJumpTest(formData: FormData) {
 
 async function deleteWorkout(formData: FormData) {
   'use server'
+  await requireAdmin()
   const workoutId = formData.get('workoutId') as string
   const athleteId = formData.get('athleteId') as string
   if (!workoutId) return
@@ -68,6 +70,7 @@ async function deleteWorkout(formData: FormData) {
 
 async function updateWorkout(formData: FormData) {
   'use server'
+  await requireAdmin()
   const workoutId = formData.get('workoutId') as string
   const athleteId = formData.get('athleteId') as string
   const weekLabel = formData.get('weekLabel') as string
@@ -107,6 +110,7 @@ async function updateWorkout(formData: FormData) {
 
 async function updateAthleteMetrics(formData: FormData) {
   'use server'
+  await requireAdmin()
   const athleteId = formData.get('athleteId') as string
   const squat1rm = formData.get('squat_1rm') ? Number(formData.get('squat_1rm')) : null
   const clean1rm = formData.get('clean_1rm') ? Number(formData.get('clean_1rm')) : null
@@ -125,6 +129,7 @@ async function updateAthleteMetrics(formData: FormData) {
 
 async function updateAthleteNotes(formData: FormData) {
   'use server'
+  await requireAdmin()
   const athleteId = formData.get('athleteId') as string
   const notes = formData.get('notes') as string
 
@@ -144,15 +149,11 @@ export default async function AthleteDetailPage({
   const { id } = await params
   const { editWorkoutId } = await searchParams
 
-  const cookieStore = await cookies()
-  const authCookie = cookieStore.get('admin_auth')
-
-  if (!authCookie || authCookie.value !== 'true') {
-    redirect('/admin/login')
-  }
+  await requireAdmin()
+  if (!isUuid(id)) redirect('/admin')
 
   const athleteResult = await query<Athlete>('SELECT * FROM athletes WHERE id = $1', [id])
-  const athlete = athleteResult.rows[0]
+  const athlete = athleteResult.rows[0] ? (omitSecrets(athleteResult.rows[0]) as Athlete) : undefined
 
   if (!athlete) redirect('/admin')
 

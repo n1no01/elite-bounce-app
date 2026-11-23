@@ -98,8 +98,10 @@ export default function ResetPasswordPage({ searchParams }: PageProps) {
                       type="password"
                       name="password"
                       required
-                      minLength={6}
-                      placeholder="Minimalno 6 znakova"
+                      minLength={8}
+                      maxLength={72}
+                      autoComplete="new-password"
+                      placeholder="Najmanje 8 znakova"
                       className="w-full bg-[#0a0a0a] border border-[#1f1f1f] rounded-lg p-3 text-sm text-white focus:border-[#d4af37] outline-none transition-colors"
                     />
                   </div>
