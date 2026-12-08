@@ -1,4 +1,5 @@
 import { MetadataRoute } from 'next'
+import { getPublishedPosts } from './lib/blog'
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const baseUrl = 'https://elitebounce.fit'
@@ -30,5 +31,21 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     },
   ]
 
-  return staticPages
+  const posts = await getPublishedPosts()
+  const blogPages: MetadataRoute.Sitemap = [
+    {
+      url: `${baseUrl}/blog`,
+      lastModified: posts[0]?.updated_at ?? new Date(),
+      changeFrequency: 'weekly',
+      priority: 0.8,
+    },
+    ...posts.map((p) => ({
+      url: `${baseUrl}/blog/${p.slug}`,
+      lastModified: p.updated_at,
+      changeFrequency: 'monthly' as const,
+      priority: 0.6,
+    })),
+  ]
+
+  return [...staticPages, ...blogPages]
 }

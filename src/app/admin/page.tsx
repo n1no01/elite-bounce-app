@@ -136,6 +136,12 @@ export default async function AdminPage() {
           
           <div className="flex items-center gap-3">
             <Link 
+              href="/admin/blog" 
+              className="border border-[#1f1f1f] bg-[#121212] text-gray-300 hover:text-white text-xs font-bold uppercase tracking-wider px-4 py-2 rounded transition-colors"
+            >
+              Blog
+            </Link>
+            <Link 
               href="/exercises" 
               className="border border-[#1f1f1f] bg-[#121212] text-gray-300 hover:text-white text-xs font-bold uppercase tracking-wider px-4 py-2 rounded transition-colors"
             >

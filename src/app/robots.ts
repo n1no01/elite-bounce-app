@@ -6,7 +6,7 @@ export default function robots(): MetadataRoute.Robots {
   return {
     rules: {
       userAgent: '*',
-      allow: ['/', '/ebook', '/register', '/login'],
+      allow: ['/', '/ebook', '/blog', '/register', '/login'],
       disallow: [
         '/admin/',   // Blokira sav admin panel i rute
         '/portal/',  // Blokira privatne portale sportista
